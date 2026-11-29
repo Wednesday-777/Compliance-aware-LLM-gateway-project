@@ -7,13 +7,37 @@ import streamlit as st
 st.set_page_config(page_title="LLM Gateway Dashboard", layout="wide")
 st.title("Compliance-Aware LLM Gateway")
 
+WAKE_MESSAGE = (
+    "Contacting the gateway... (a sleeping free server can take about a minute to wake up)"
+)
+
+
+def setting(name: str, default: str = "") -> str:
+    """Read from Streamlit secrets when deployed, or environment variables locally."""
+    try:
+        return str(st.secrets[name])
+    except Exception:
+        return os.getenv(name, default)
+
+
 # Sidebar: connection settings
 with st.sidebar:
     st.header("Connection")
-    base_url = st.text_input("Gateway URL", os.getenv("GATEWAY_URL", "http://127.0.0.1:8000"))
-    admin_key = st.text_input(
-        "Admin API key", value=os.getenv("GATEWAY_ADMIN_KEY", ""), type="password"
-    )
+
+    locked_url = setting("GATEWAY_URL")
+    if locked_url:
+        base_url = locked_url  # locked: visitors cannot redirect the admin key elsewhere
+        st.caption(f"Connected to {base_url}")
+    else:
+        base_url = st.text_input("Gateway URL", "http://127.0.0.1:8000")
+
+    preset_admin = setting("GATEWAY_ADMIN_KEY")
+    if preset_admin:
+        admin_key = preset_admin
+        st.caption("Admin key loaded from server settings.")
+    else:
+        admin_key = st.text_input("Admin API key", type="password")
+
     limit = st.slider("Recent entries to load", 20, 200, 100, step=20)
     st.button("Refresh data")  # any click reruns the script, which reloads the data
 
@@ -25,7 +49,7 @@ def fetch(path: str, params: dict | None = None):
         f"{base_url}{path}",
         headers={"Authorization": f"Bearer {admin_key}"},
         params=params,
-        timeout=10,
+        timeout=90,
     )
     r.raise_for_status()
     return r.json()
@@ -36,10 +60,15 @@ tab_overview, tab_events, tab_try = st.tabs(["Overview", "Recent events", "Try t
 # Tab 3: send a message through the gateway
 with tab_try:
     st.write("Send a message through the gateway and see what it does with it.")
-    st.caption("Use a **client** key here. Use fake data only (no real personal information).")
-    client_key = st.text_input(
-        "Client API key", value=os.getenv("GATEWAY_CLIENT_KEY", ""), type="password"
-    )
+    st.caption("Use fake data only (no real personal information).")
+
+    preset_client = setting("GATEWAY_CLIENT_KEY")
+    if preset_client:
+        client_key = preset_client
+        st.caption("A demo key is built in, limited to a few requests per minute.")
+    else:
+        client_key = st.text_input("Client API key", type="password")
+
     prompt = st.text_area(
         "Message",
         "My PAN is ABCDE1234F. Explain in two sentences why PAN is needed for taxes.",
@@ -49,12 +78,13 @@ with tab_try:
             st.warning("Enter a client API key first.")
         else:
             try:
-                r = httpx.post(
-                    f"{base_url}/v1/chat",
-                    headers={"Authorization": f"Bearer {client_key}"},
-                    json={"messages": [{"role": "user", "content": prompt}]},
-                    timeout=60,
-                )
+                with st.spinner(WAKE_MESSAGE):
+                    r = httpx.post(
+                        f"{base_url}/v1/chat",
+                        headers={"Authorization": f"Bearer {client_key}"},
+                        json={"messages": [{"role": "user", "content": prompt}]},
+                        timeout=90,
+                    )
             except httpx.RequestError:
                 st.error("Cannot reach the gateway. Is it running, and is the URL right?")
             else:
@@ -77,8 +107,9 @@ if not admin_key:
     st.stop()
 
 try:
-    stats = fetch("/audit/stats")
-    entries = fetch("/audit/recent", {"limit": limit})
+    with st.spinner(WAKE_MESSAGE):
+        stats = fetch("/audit/stats")
+        entries = fetch("/audit/recent", {"limit": limit})
 except httpx.HTTPStatusError as e:
     code = e.response.status_code
     msg = {401: "The gateway rejected this key.", 403: "This key is not an admin key."}.get(
@@ -104,7 +135,7 @@ def bar(title: str, data: dict) -> None:
         st.caption("Nothing yet.")
 
 
-# Tab 1: overview
+# Tab 1: overview 
 with tab_overview:
     chat_total = sum(v for k, v in outcomes.items() if k not in ("unauthorized", "forbidden"))
     blocked = stats["blocked"]
